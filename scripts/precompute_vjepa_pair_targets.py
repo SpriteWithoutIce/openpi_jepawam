@@ -13,6 +13,7 @@ import sys
 import time
 from typing import Any
 
+import filelock
 import numpy as np
 from PIL import Image
 import pyarrow.parquet as pq
@@ -146,19 +147,12 @@ def write_json_atomic(path: Path, value: dict[str, Any]) -> None:
 def ensure_contract(output_root: Path, contract: dict[str, Any]) -> None:
     output_root.mkdir(parents=True, exist_ok=True)
     path = output_root / "manifest.json"
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    except FileExistsError:
-        existing = read_json(path)
-        if existing != contract:
-            raise RuntimeError(f"Output contract differs from existing manifest: {path}") from None
-        return
-
-    with os.fdopen(fd, "w") as f:
-        json.dump(contract, f, indent=2, sort_keys=True)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
+    # Workers start together. Validate or publish a complete manifest under the same lock.
+    with filelock.FileLock(path.with_suffix(".lock")):
+        if not path.exists():
+            write_json_atomic(path, contract)
+        elif read_json(path) != contract:
+            raise RuntimeError(f"Output contract differs from existing manifest: {path}")
 
 
 def existing_target_is_valid(path: Path, episode_length: int) -> bool:
